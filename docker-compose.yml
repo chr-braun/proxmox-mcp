@@ -1,0 +1,21 @@
+services:
+  proxmox-mcp:
+    image: proxmox-mcp:latest
+    container_name: proxmox-mcp
+    build:
+      context: .
+    restart: unless-stopped
+    environment:
+      MCP_HOST: 0.0.0.0
+      MCP_PORT: 8787
+      PVE_HOST: 192.168.178.10
+      PVE_TOKEN_ID: root@pam!cursor
+      PVE_TOKEN_SECRET: CHANGE_ME
+      PVE_VERIFY_SSL: "false"
+      PVE_TIMEOUT: 20
+      PVE_WORKERS: 6
+    ports:
+      - "8790:8787"
+    volumes:
+      - /mnt/user/appdata/proxmox-mcp/server.py:/app/server.py
+      - /mnt/user/appdata/proxmox-mcp/plugins:/app/plugins
