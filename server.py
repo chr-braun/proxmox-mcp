@@ -5,6 +5,7 @@ import os
 import pathlib
 import importlib.util
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from urllib.parse import quote
 
 import requests
 from fastmcp import FastMCP
@@ -18,6 +19,8 @@ PVE_TOKEN_SECRET = os.getenv("PVE_TOKEN_SECRET", "")
 PVE_VERIFY_SSL = os.getenv("PVE_VERIFY_SSL", "true").lower() in {"1", "true", "yes"}
 PVE_TIMEOUT = int(os.getenv("PVE_TIMEOUT", "20"))
 PVE_WORKERS = max(2, int(os.getenv("PVE_WORKERS", "6")))
+PVE_ALLOWED_NODES = {x.strip() for x in os.getenv("PVE_ALLOWED_NODES", "").split(",") if x.strip()}
+PVE_ALLOWED_VMIDS = {int(x.strip()) for x in os.getenv("PVE_ALLOWED_VMIDS", "").split(",") if x.strip().isdigit()}
 
 SCOPE = pathlib.Path("/app")
 ALLOWED = [SCOPE / "server.py", SCOPE / "plugins"]
@@ -63,6 +66,16 @@ def _in_scope(path: str) -> pathlib.Path:
     if not any(str(full).startswith(str(a.resolve())) for a in ALLOWED):
         raise ValueError(f"Pfad außerhalb Scope: {full}")
     return full
+
+
+def _check_node(node: str) -> None:
+    if PVE_ALLOWED_NODES and node not in PVE_ALLOWED_NODES:
+        raise ValueError(f"Node nicht freigegeben: {node}")
+
+
+def _check_vmid(vmid: int) -> None:
+    if PVE_ALLOWED_VMIDS and vmid not in PVE_ALLOWED_VMIDS:
+        raise ValueError(f"VMID nicht freigegeben: {vmid}")
 
 
 @mcp.tool()
@@ -193,31 +206,292 @@ def _action(path: str, confirm: bool) -> str:
 @mcp.tool()
 def pve_vm_start(node: str, vmid: int, confirm: bool = False) -> str:
     """Start VM."""
+    try:
+        _check_node(node)
+        _check_vmid(vmid)
+    except Exception as e:
+        return f"Fehler: {e}"
     return _action(f"/nodes/{node}/qemu/{vmid}/status/start", confirm)
 
 
 @mcp.tool()
 def pve_vm_stop(node: str, vmid: int, confirm: bool = False) -> str:
     """Stop VM."""
+    try:
+        _check_node(node)
+        _check_vmid(vmid)
+    except Exception as e:
+        return f"Fehler: {e}"
     return _action(f"/nodes/{node}/qemu/{vmid}/status/stop", confirm)
 
 
 @mcp.tool()
 def pve_vm_reboot(node: str, vmid: int, confirm: bool = False) -> str:
     """Reboot VM."""
+    try:
+        _check_node(node)
+        _check_vmid(vmid)
+    except Exception as e:
+        return f"Fehler: {e}"
     return _action(f"/nodes/{node}/qemu/{vmid}/status/reboot", confirm)
 
 
 @mcp.tool()
 def pve_lxc_start(node: str, vmid: int, confirm: bool = False) -> str:
     """Start LXC."""
+    try:
+        _check_node(node)
+        _check_vmid(vmid)
+    except Exception as e:
+        return f"Fehler: {e}"
     return _action(f"/nodes/{node}/lxc/{vmid}/status/start", confirm)
 
 
 @mcp.tool()
 def pve_lxc_stop(node: str, vmid: int, confirm: bool = False) -> str:
     """Stop LXC."""
+    try:
+        _check_node(node)
+        _check_vmid(vmid)
+    except Exception as e:
+        return f"Fehler: {e}"
     return _action(f"/nodes/{node}/lxc/{vmid}/status/stop", confirm)
+
+
+@mcp.tool()
+def pve_next_vmid() -> str:
+    """Returns next free VMID."""
+    try:
+        return _to_json({"vmid": int(_api("/cluster/nextid"))})
+    except Exception as e:
+        return f"Fehler: {e}"
+
+
+@mcp.tool()
+def pve_vm_create(node: str, vmid: int, name: str, options: dict | None = None, confirm: bool = False) -> str:
+    """Create a QEMU VM. options maps to Proxmox API parameters."""
+    if not confirm:
+        return "Abgebrochen. confirm=true nötig."
+    try:
+        _check_node(node)
+        _check_vmid(vmid)
+        payload = {"vmid": vmid, "name": name}
+        if options:
+            payload.update(options)
+        return _to_json(_api(f"/nodes/{node}/qemu", method="POST", data=payload))
+    except Exception as e:
+        return f"Fehler: {e}"
+
+
+@mcp.tool()
+def pve_lxc_create(node: str, vmid: int, hostname: str, options: dict | None = None, confirm: bool = False) -> str:
+    """Create an LXC container. options maps to Proxmox API parameters."""
+    if not confirm:
+        return "Abgebrochen. confirm=true nötig."
+    try:
+        _check_node(node)
+        _check_vmid(vmid)
+        payload = {"vmid": vmid, "hostname": hostname}
+        if options:
+            payload.update(options)
+        return _to_json(_api(f"/nodes/{node}/lxc", method="POST", data=payload))
+    except Exception as e:
+        return f"Fehler: {e}"
+
+
+@mcp.tool()
+def pve_vm_config_get(node: str, vmid: int, current: bool = True) -> str:
+    """Get VM config."""
+    try:
+        _check_node(node)
+        _check_vmid(vmid)
+        suffix = "?current=1" if current else ""
+        return _to_json(_api(f"/nodes/{node}/qemu/{vmid}/config{suffix}"))
+    except Exception as e:
+        return f"Fehler: {e}"
+
+
+@mcp.tool()
+def pve_vm_config_set(node: str, vmid: int, changes: dict, confirm: bool = False) -> str:
+    """Update VM config with arbitrary key/value changes."""
+    if not confirm:
+        return "Abgebrochen. confirm=true nötig."
+    try:
+        _check_node(node)
+        _check_vmid(vmid)
+        return _to_json(_api(f"/nodes/{node}/qemu/{vmid}/config", method="PUT", data=changes or {}))
+    except Exception as e:
+        return f"Fehler: {e}"
+
+
+@mcp.tool()
+def pve_lxc_config_get(node: str, vmid: int, current: bool = True) -> str:
+    """Get LXC config."""
+    try:
+        _check_node(node)
+        _check_vmid(vmid)
+        suffix = "?current=1" if current else ""
+        return _to_json(_api(f"/nodes/{node}/lxc/{vmid}/config{suffix}"))
+    except Exception as e:
+        return f"Fehler: {e}"
+
+
+@mcp.tool()
+def pve_lxc_config_set(node: str, vmid: int, changes: dict, confirm: bool = False) -> str:
+    """Update LXC config with arbitrary key/value changes."""
+    if not confirm:
+        return "Abgebrochen. confirm=true nötig."
+    try:
+        _check_node(node)
+        _check_vmid(vmid)
+        return _to_json(_api(f"/nodes/{node}/lxc/{vmid}/config", method="PUT", data=changes or {}))
+    except Exception as e:
+        return f"Fehler: {e}"
+
+
+@mcp.tool()
+def pve_vm_snapshot_list(node: str, vmid: int) -> str:
+    """List VM snapshots."""
+    try:
+        _check_node(node)
+        _check_vmid(vmid)
+        return _to_json(_api(f"/nodes/{node}/qemu/{vmid}/snapshot"))
+    except Exception as e:
+        return f"Fehler: {e}"
+
+
+@mcp.tool()
+def pve_vm_snapshot_create(node: str, vmid: int, snapname: str, description: str = "", include_ram: bool = False, confirm: bool = False) -> str:
+    """Create VM snapshot."""
+    if not confirm:
+        return "Abgebrochen. confirm=true nötig."
+    try:
+        _check_node(node)
+        _check_vmid(vmid)
+        payload = {"snapname": snapname, "description": description, "vmstate": 1 if include_ram else 0}
+        return _to_json(_api(f"/nodes/{node}/qemu/{vmid}/snapshot", method="POST", data=payload))
+    except Exception as e:
+        return f"Fehler: {e}"
+
+
+@mcp.tool()
+def pve_vm_snapshot_rollback(node: str, vmid: int, snapname: str, confirm: bool = False) -> str:
+    """Rollback VM to snapshot."""
+    if not confirm:
+        return "Abgebrochen. confirm=true nötig."
+    try:
+        _check_node(node)
+        _check_vmid(vmid)
+        return _to_json(_api(f"/nodes/{node}/qemu/{vmid}/snapshot/{snapname}/rollback", method="POST"))
+    except Exception as e:
+        return f"Fehler: {e}"
+
+
+@mcp.tool()
+def pve_vm_snapshot_delete(node: str, vmid: int, snapname: str, confirm: bool = False) -> str:
+    """Delete VM snapshot."""
+    if not confirm:
+        return "Abgebrochen. confirm=true nötig."
+    try:
+        _check_node(node)
+        _check_vmid(vmid)
+        return _to_json(_api(f"/nodes/{node}/qemu/{vmid}/snapshot/{snapname}", method="DELETE"))
+    except Exception as e:
+        return f"Fehler: {e}"
+
+
+@mcp.tool()
+def pve_lxc_snapshot_list(node: str, vmid: int) -> str:
+    """List LXC snapshots."""
+    try:
+        _check_node(node)
+        _check_vmid(vmid)
+        return _to_json(_api(f"/nodes/{node}/lxc/{vmid}/snapshot"))
+    except Exception as e:
+        return f"Fehler: {e}"
+
+
+@mcp.tool()
+def pve_lxc_snapshot_create(node: str, vmid: int, snapname: str, description: str = "", confirm: bool = False) -> str:
+    """Create LXC snapshot."""
+    if not confirm:
+        return "Abgebrochen. confirm=true nötig."
+    try:
+        _check_node(node)
+        _check_vmid(vmid)
+        payload = {"snapname": snapname, "description": description}
+        return _to_json(_api(f"/nodes/{node}/lxc/{vmid}/snapshot", method="POST", data=payload))
+    except Exception as e:
+        return f"Fehler: {e}"
+
+
+@mcp.tool()
+def pve_lxc_snapshot_rollback(node: str, vmid: int, snapname: str, confirm: bool = False) -> str:
+    """Rollback LXC to snapshot."""
+    if not confirm:
+        return "Abgebrochen. confirm=true nötig."
+    try:
+        _check_node(node)
+        _check_vmid(vmid)
+        return _to_json(_api(f"/nodes/{node}/lxc/{vmid}/snapshot/{snapname}/rollback", method="POST"))
+    except Exception as e:
+        return f"Fehler: {e}"
+
+
+@mcp.tool()
+def pve_lxc_snapshot_delete(node: str, vmid: int, snapname: str, confirm: bool = False) -> str:
+    """Delete LXC snapshot."""
+    if not confirm:
+        return "Abgebrochen. confirm=true nötig."
+    try:
+        _check_node(node)
+        _check_vmid(vmid)
+        return _to_json(_api(f"/nodes/{node}/lxc/{vmid}/snapshot/{snapname}", method="DELETE"))
+    except Exception as e:
+        return f"Fehler: {e}"
+
+
+@mcp.tool()
+def pve_backup_start(node: str, vmids: str, storage: str, mode: str = "snapshot", compress: str = "zstd", notes: str = "", confirm: bool = False) -> str:
+    """Start vzdump backup. vmids example: '100,101'."""
+    if not confirm:
+        return "Abgebrochen. confirm=true nötig."
+    try:
+        _check_node(node)
+        payload = {
+            "vmid": vmids,
+            "storage": storage,
+            "mode": mode,
+            "compress": compress,
+        }
+        if notes:
+            payload["notes-template"] = notes
+        return _to_json(_api(f"/nodes/{node}/vzdump", method="POST", data=payload))
+    except Exception as e:
+        return f"Fehler: {e}"
+
+
+@mcp.tool()
+def pve_storage_content(node: str, storage: str, content: str = "images,rootdir,backup,iso,vztmpl,snippets") -> str:
+    """List storage content."""
+    try:
+        _check_node(node)
+        return _to_json(_api(f"/nodes/{node}/storage/{storage}/content?content={content}"))
+    except Exception as e:
+        return f"Fehler: {e}"
+
+
+@mcp.tool()
+def pve_storage_content_delete(node: str, storage: str, volid: str, confirm: bool = False) -> str:
+    """Delete a storage volume/content by volid."""
+    if not confirm:
+        return "Abgebrochen. confirm=true nötig."
+    try:
+        _check_node(node)
+        encoded = quote(volid, safe="")
+        return _to_json(_api(f"/nodes/{node}/storage/{storage}/content/{encoded}", method="DELETE"))
+    except Exception as e:
+        return f"Fehler: {e}"
 
 
 @mcp.tool()

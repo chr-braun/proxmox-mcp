@@ -14,6 +14,8 @@ services:
       PVE_VERIFY_SSL: "false"
       PVE_TIMEOUT: 20
       PVE_WORKERS: 6
+      PVE_ALLOWED_NODES: ""
+      PVE_ALLOWED_VMIDS: ""
     ports:
       - "8790:8787"
     volumes:
